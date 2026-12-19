@@ -1,6 +1,8 @@
 import datetime
 
 import google.auth
+from google.api_core.exceptions import GoogleAPIError
+from google.auth.exceptions import GoogleAuthError
 from google.auth import impersonated_credentials
 from google.auth.transport import requests
 from google.cloud import storage
@@ -44,29 +46,39 @@ def generate_enterprise_signed_url(
     expiration_minutes: int = 15,
     force_download: bool = False,
 ) -> str:
-    source_credentials, _ = google.auth.default(scopes=SCOPES)
-    credentials = impersonated_credentials.Credentials(
-        source_credentials=source_credentials,
-        target_principal=SERVICE_ACCOUNT_EMAIL,
-        target_scopes=SCOPES,
-        lifetime=3600,
-    )
-    credentials.refresh(requests.Request())
+    if not blob_name.strip():
+        raise ValueError("blob_name must not be empty")
+    if expiration_minutes <= 0:
+        raise ValueError("expiration_minutes must be greater than zero")
 
-    storage_client = storage.Client(credentials=credentials)
-    blob = storage_client.bucket(BUCKET_NAME).blob(blob_name)
+    try:
+        source_credentials, _ = google.auth.default(scopes=SCOPES)
+        credentials = impersonated_credentials.Credentials(
+            source_credentials=source_credentials,
+            target_principal=SERVICE_ACCOUNT_EMAIL,
+            target_scopes=SCOPES,
+            lifetime=3600,
+        )
+        credentials.refresh(requests.Request())
 
-    filename = blob_name.split("/")[-1]
-    disposition = f'attachment; filename="{filename}"' if force_download else "inline"
+        storage_client = storage.Client(credentials=credentials)
+        blob = storage_client.bucket(BUCKET_NAME).blob(blob_name)
 
-    return blob.generate_signed_url(
-        version="v4",
-        expiration=datetime.timedelta(minutes=expiration_minutes),
-        method="GET",
-        response_disposition=disposition,
-        service_account_email=SERVICE_ACCOUNT_EMAIL,
-        access_token=credentials.token,
-    )
+        filename = blob_name.split("/")[-1]
+        disposition = f'attachment; filename="{filename}"' if force_download else "inline"
+
+        return blob.generate_signed_url(
+            version="v4",
+            expiration=datetime.timedelta(minutes=expiration_minutes),
+            method="GET",
+            response_disposition=disposition,
+            service_account_email=SERVICE_ACCOUNT_EMAIL,
+            access_token=credentials.token,
+        )
+    except (GoogleAuthError, GoogleAPIError) as error:
+        raise RuntimeError(
+            f"Unable to generate a signed URL for blob {blob_name!r}: {error}"
+        ) from error
 
 if __name__ == "__main__":
     # Make sure 'uploads/sample.pdf' matches the exact path you uploaded earlier
