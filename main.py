@@ -4,6 +4,7 @@ from google.cloud import storage
 from google.api_core.exceptions import GoogleAPIError
 
 import google.auth
+from google.auth.exceptions import GoogleAuthError
 from google.auth import impersonated_credentials
 from google.auth.transport import requests
 
@@ -49,25 +50,25 @@ BUCKET_NAME = os.getenv("BUCKET_NAME", "customer_service_documents")
 
 def get_impersonated_client() -> tuple[storage.Client, impersonated_credentials.Credentials]:
     """Creates a GCS client acting strictly as the target service account (no JSON key needed)."""
-    # 1. Load base credentials (your local gcloud ADC or Cloud Run's default identity)
-    source_credentials, _ = google.auth.default(scopes=SCOPES)
+    try:
+        source_credentials, _ = google.auth.default(scopes=SCOPES)
+        target_credentials = impersonated_credentials.Credentials(
+            source_credentials=source_credentials,
+            target_principal=SERVICE_ACCOUNT_EMAIL,
+            target_scopes=SCOPES,
+            lifetime=3600,
+        )
+        target_credentials.refresh(requests.Request())
 
-    # 2. Impersonate the service account so all actions use its IAM permissions
-    target_credentials = impersonated_credentials.Credentials(
-        source_credentials=source_credentials,
-        target_principal=SERVICE_ACCOUNT_EMAIL,
-        target_scopes=SCOPES,
-        lifetime=3600,  # Token valid for 1 hour
-    )
-
-    # Refresh to obtain a valid short-lived access token
-    target_credentials.refresh(requests.Request())
-
-    client = storage.Client(
-        credentials=target_credentials,
-        project="cloudserviceprojectfileupload",
-    )
-    return client, target_credentials
+        client = storage.Client(
+            credentials=target_credentials,
+            project="cloudserviceprojectfileupload",
+        )
+        return client, target_credentials
+    except GoogleAuthError as error:
+        raise GoogleAuthError(
+            f"Unable to create an impersonated Cloud Storage client: {error}"
+        ) from error
 
 
 def upload_document(
@@ -81,7 +82,7 @@ def upload_document(
         blob = client.bucket(BUCKET_NAME).blob(destination_blob_name)
         blob.upload_from_filename(source_file_path, content_type=content_type)
         return True
-    except (GoogleAPIError, FileNotFoundError) as e:
+    except (GoogleAPIError, GoogleAuthError, FileNotFoundError) as e:
         print(f"Upload failed: {e}")
         return False
 
